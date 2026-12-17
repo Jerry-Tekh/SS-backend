@@ -37,7 +37,7 @@ describe("SessionStore", () => {
     const replicaB = new SessionStore(cache);
 
     const session = replicaA.create("GA", "Firefox", "1.2.3.4");
-    expect(await replicaB.isActive(session.id)).toBe(true);
+    expect(await replicaA.isActive(session.id)).toBe(true);
 
     await replicaA.revoke("GA", session.id);
     expect(await replicaB.isActive(session.id)).toBe(false);

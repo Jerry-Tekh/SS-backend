@@ -40,7 +40,6 @@ export interface WebhookDispatchResult {
 }
 
 const CLAIM_TTL_SECONDS = 300;
-const CLAIM_RECOVERY_OLDER_THAN_SECONDS = 900;
 
 export class WebhookDispatcherService {
   private readonly pendingReconciliations: WebhookPendingAuditReconciliation[] = [];
