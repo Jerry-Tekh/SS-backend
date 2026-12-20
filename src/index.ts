@@ -83,6 +83,11 @@ import { InvoiceUploadService } from "./services/invoice-upload.service";
 import { createInvoiceDocumentService } from "./services/invoice-document.service";
 import { createDocumentExportService } from "./services/document-export.service";
 import { PendingStellarConfirmationWorker } from "./workers/reconcile-pending-stellar-state.worker";
+import { createAutoInvestRuleEngineService } from "./services/auto-invest-rule-engine.service";
+import { createAutoInvestRulesService } from "./services/auto-invest-rules.service";
+import { HorizonAccountBalanceService } from "./services/stellar/account-balance.service";
+import { getStellarNetworksConfig } from "./config/stellar-networks";
+import { getPaymentVerificationConfig } from "./config/stellar";
 
 export async function bootstrap(): Promise<{
   server: Server;
@@ -406,8 +411,6 @@ export async function bootstrap(): Promise<{
     clearInterval(depthSweep);
   });
 
-  // Settlement outcomes for notification dispatch; the state machine effects
-  // above already notify sellers and investors of each status change.
   const settlementEvents = new SettlementEventBus();
   const maturityWorker = createInvoiceMaturityWorker(
     dataSource,
@@ -502,6 +505,43 @@ export async function bootstrap(): Promise<{
 
   return { server, settlementEvents };
 }
+
+let shuttingDown = false;
+const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info("Received shutdown signal; draining HTTP server.", { signal });
+
+  const forceShutdown = setTimeout(() => {
+    logger.error("HTTP server drain timed out; forcing shutdown.", {
+      timeout_ms: config.http.shutdownTimeoutMs,
+    });
+    server.closeAllConnections();
+  }, config.http.shutdownTimeoutMs);
+  forceShutdown.unref();
+
+  server.close(async (error) => {
+    clearTimeout(forceShutdown);
+    if (error) {
+      logger.error("Failed to close HTTP server cleanly.", { error });
+      process.exitCode = 1;
+    }
+
+    try {
+      await maturityWorker.stop();
+      if (dataSource.isInitialized) await dataSource.destroy();
+      logger.info("Application shutdown complete.");
+    } catch (shutdownError) {
+      logger.error("Failed to close application resources.", {
+        error: shutdownError instanceof Error ? shutdownError.message : String(shutdownError),
+      });
+      process.exitCode = 1;
+    }
+  });
+};
+
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdown("SIGINT"));
 
 if (require.main === module) {
   bootstrap().catch((err) => {

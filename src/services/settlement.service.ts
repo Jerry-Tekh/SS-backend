@@ -45,33 +45,6 @@ import {
 // loss of precision, since 7 - 4 = 3.
 const DECIMAL_SCALE_TO_STROOP_FACTOR = 10n ** 3n;
 
-/**
- * Identity recorded when a background job, rather than a wallet holder,
- * triggers settlement. It is never a Stellar address, so it must never be
- * compared against a seller's wallet.
- */
-export const SYSTEM_SETTLEMENT_ACTOR = "system";
-
-/**
- * Settlement triggers that only automated infrastructure may request. They
- * authorize settlement without the actor impersonating the seller's wallet.
- */
-export type SystemSettlementTrigger = "system_matured";
-
-export type SettlementTrigger = InvoiceTransitionReason | SystemSettlementTrigger;
-
-/**
- * System actors are either the bare `system` identity or a namespaced job
- * actor such as `system:invoice-maturity-job`. Anything else is treated as a
- * wallet address and is still subject to the seller equality check.
- */
-export function isSystemSettlementActor(actorWallet: string | null | undefined): boolean {
-  if (!actorWallet) return false;
-  return (
-    actorWallet === SYSTEM_SETTLEMENT_ACTOR || actorWallet.startsWith(`${SYSTEM_SETTLEMENT_ACTOR}:`)
-  );
-}
-
 export interface SettleInvoiceInput {
   invoiceId: string;
   proceeds: string;
@@ -944,6 +917,12 @@ export class SettlementService {
       intent.transactionHash = transactionHash;
       return manager.save(SettlementIntent, intent);
     });
+      recordSettlementCompleted();
+      return result;
+    } catch (error) {
+      recordSettlementFailed();
+      throw error;
+    }
   }
 }
 
