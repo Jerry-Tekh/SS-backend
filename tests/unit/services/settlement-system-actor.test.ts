@@ -218,7 +218,7 @@ describe("isSystemSettlementActor (#628)", () => {
   it.each(["", null, undefined, "GSYSTEM", "systemic", "gsystem"])(
     "does not treat %p as a system actor",
     (actor) => {
-      expect(isSystemSettlementActor(actor)).toBe(false);
+      expect(isSystemSettlementActor(actor as string)).toBe(false);
     }
   );
 });

@@ -45,6 +45,13 @@ import {
 // loss of precision, since 7 - 4 = 3.
 const DECIMAL_SCALE_TO_STROOP_FACTOR = 10n ** 3n;
 
+export type SettlementTrigger = "admin_settled" | "maturity_settled" | "system_matured";
+export type SystemSettlementTrigger = "system_matured";
+export const SYSTEM_SETTLEMENT_ACTOR = "system";
+export function isSystemSettlementActor(wallet: string): boolean {
+  return wallet === SYSTEM_SETTLEMENT_ACTOR;
+}
+
 export interface SettleInvoiceInput {
   invoiceId: string;
   proceeds: string;
@@ -901,22 +908,23 @@ export class SettlementService {
     intentId: string,
     transactionHash: string
   ): Promise<SettlementIntent> {
-    return this.dataSource.transaction(async (manager: EntityManager) => {
-      const intent = await manager.findOne(SettlementIntent, {
-        where: { id: intentId },
-        lock: { mode: "pessimistic_write" },
+    try {
+      const result = await this.dataSource.transaction(async (manager: EntityManager) => {
+        const intent = await manager.findOne(SettlementIntent, {
+          where: { id: intentId },
+          lock: { mode: "pessimistic_write" },
+        });
+        if (!intent || intent.status !== SettlementIntentStatus.SUBMITTING) {
+          throw new ServiceError(
+            "SETTLEMENT_INTENT_INVALID",
+            "Settlement intent cannot be marked as distributed",
+            409
+          );
+        }
+        intent.status = SettlementIntentStatus.DISTRIBUTED;
+        intent.transactionHash = transactionHash;
+        return manager.save(SettlementIntent, intent);
       });
-      if (!intent || intent.status !== SettlementIntentStatus.SUBMITTING) {
-        throw new ServiceError(
-          "SETTLEMENT_INTENT_INVALID",
-          "Settlement intent cannot be marked as distributed",
-          409
-        );
-      }
-      intent.status = SettlementIntentStatus.DISTRIBUTED;
-      intent.transactionHash = transactionHash;
-      return manager.save(SettlementIntent, intent);
-    });
       recordSettlementCompleted();
       return result;
     } catch (error) {

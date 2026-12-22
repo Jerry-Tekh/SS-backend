@@ -1,7 +1,6 @@
 import { TtlCache } from "../lib/ttl-cache";
 import { DataSource, Repository } from "typeorm";
 import { CreatorKey } from "../models/CreatorKey.model";
-import { logger } from "../observability/logger";
 
 const LEADERBOARD_CACHE_KEY = "keys:ratings:leaderboard";
 const LEADERBOARD_CACHE_TTL_SECONDS = 5 * 60; // 5 minutes

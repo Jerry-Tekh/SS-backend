@@ -2,7 +2,6 @@ import crypto from "crypto";
 import { DataSource } from "typeorm";
 import { WebhookSubscription } from "../models/WebhookSubscription.model";
 import { WebhookDeliveryLog } from "../models/WebhookDeliveryLog.model";
-import { WebhookDeliveryClaim } from "../models/WebhookDeliveryClaim.model";
 import { logger, type AppLogger } from "../observability/logger";
 import { withCorrelationHeaders } from "../observability/request-context";
 import { validateWebhookUrl, UrlValidationError } from "../utils/url-validation";
@@ -41,7 +40,6 @@ export interface WebhookDispatchResult {
 }
 
 const CLAIM_TTL_SECONDS = 300;
-const CLAIM_RECOVERY_OLDER_THAN_SECONDS = 900;
 
 export class WebhookDispatcherService {
   private readonly pendingReconciliations: WebhookPendingAuditReconciliation[] = [];

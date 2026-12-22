@@ -68,7 +68,6 @@ class SecondsHistogram {
       `${name}_sum ${this.sum}`,
       `${name}_count ${this.count}`
     );
-    );
     return lines;
   }
 }
@@ -232,7 +231,6 @@ export class MetricsRegistry {
       lines.push(
         `stellarsettle_settlement_stage_count{stage="${stage}"} ${this.settlementStageCounts.get(stage) ?? 0}`
       );
-      );
     }
 
     lines.push(
@@ -245,7 +243,6 @@ export class MetricsRegistry {
     for (const outcome of SETTLEMENT_OUTCOMES) {
       lines.push(
         `stellarsettle_settlement_transitions_total{outcome="${outcome}"} ${this.settlementOutcomeCounts.get(outcome) ?? 0}`
-      );
       );
     }
 
