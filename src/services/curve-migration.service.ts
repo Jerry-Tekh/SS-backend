@@ -185,7 +185,8 @@ export class CurveMigrationService implements ContractEventHandler {
       keyId,
       proposalId,
       contractAddress:
-        readEventString(event, ["contract_address", "contractAddress"], 3) ?? event.contractId,
+        readEventString(event, ["contract_address", "contractAddress"], { arrayIndex: 3 }) ??
+          event.contractId,
       creatorId,
       creatorWallet,
       keyConfigVersion,

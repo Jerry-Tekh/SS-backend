@@ -323,7 +323,8 @@ export class EventIndexerService {
         this.latestObservedLedger = Math.max(this.latestObservedLedger, response.latestLedger ?? 0);
         this.latestLedgerSeen = Math.max(this.latestLedgerSeen, response.latestLedger ?? 0);
 
-        decodedEvents.push(...(response.events ?? []).map((event: unknown) => this.decodeEvent(event)));
+        const events = (response.events ?? []) as SorobanRpc.Api.GetEventsResponse["events"];
+        decodedEvents.push(...events.map((event) => this.decodeEvent(event)));
 
         const nextCursor = responseWithCursor.cursor;
         if (!nextCursor || nextCursor === cursor) break;
