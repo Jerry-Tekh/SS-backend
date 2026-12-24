@@ -2,7 +2,10 @@ import { Router } from "express";
 import { DataSource } from "typeorm";
 import { Request, Response, NextFunction } from "express";
 
-import { ipWhitelistMiddleware } from "@/middleware/ip-whitelist.middleware";
+import {
+  dynamicIpWhitelistMiddleware,
+  ipWhitelistMiddleware,
+} from "@/middleware/ip-whitelist.middleware";
 import { createAuthMiddleware, requireAdmin } from "@/middleware/auth.middleware";
 import { User } from "@/models/User.model";
 import { requireAdminRole } from "@/middleware/require-admin-role.middleware";
@@ -14,6 +17,10 @@ import { createAdminInvestmentEligibilityRouter } from "./investment-eligibility
 import type { InvestorInsightsService } from "@/services/investor-insights.service";
 import type { AdminUserService } from "@/services/admin-user.service";
 import { createAdminUsersRouter } from "./users.routes";
+import { createAdminGovernanceRouter } from "./governance.routes";
+import { DividendCycleFreezeService } from "@/services/dividend-cycle-freeze.service";
+import { IssuerSuspensionAppealService } from "@/services/issuer-suspension-appeal.service";
+import { getPayoutAddressPolicy, PayoutAddressService } from "@/services/payout-address.service";
 import type { InvoiceExtensionService } from "@/services/invoice-extension.service";
 import type { AdminMetricsService, AdminMetricsQuery } from "@/services/admin-metrics.service";
 import type { AdminSettlementService } from "@/services/admin-settlement.service";
@@ -39,6 +46,10 @@ import {
   createPoolRebalancePlanService,
   type PoolRebalanceExecutor,
 } from "@/services/pool-rebalance-plan.service";
+import {
+  createPoolRebalanceIntentService,
+  type PoolTransferExecutor,
+} from "@/services/pool-rebalance-intent.service";
 import { AppError, PublicAppError } from "@/utils/http-error";
 import { ServiceError } from "@/utils/service-error";
 import { logger } from "@/observability/logger";
@@ -53,10 +64,17 @@ import { createIndexerControlRouter } from "./indexer-control.routes";
 import type { EventIndexerService } from "@/services/stellar/event-indexer.service";
 import { createWorkerHealthRouter } from "./worker-health.routes";
 import type { WorkerHealthRegistry } from "@/observability/worker-health";
+import type { HorizonCursorHealthGuard } from "@/services/stellar/horizon-cursor-health.service";
+import { createAdminFraudReportsRouter } from "./fraud-reports.routes";
+import type { InvoiceFraudReportService } from "@/services/invoice-fraud-report.service";
+import { createAdminRevenueAnomaliesRouter } from "./revenue-anomalies.routes";
+import type { CreatorRevenueAnomalyService } from "@/services/creator-revenue-anomaly.service";
+import type { AdminIpAllowlistService } from "@/services/admin-ip-allowlist.service";
 
 export interface AdminRouterDependencies {
   dataSource: DataSource;
   allowedCidrs: string[];
+  ipAllowlistService?: AdminIpAllowlistService;
   authService: AuthService;
   aclService?: AclService;
   invoiceService?: InvoiceService;
@@ -81,10 +99,18 @@ export interface AdminRouterDependencies {
   logger?: typeof logger;
   /** Optional: submits approved pool rebalances (issue #900). Without it, execute returns 503. */
   poolRebalanceExecutor?: PoolRebalanceExecutor;
+  /** Optional: executes individual pool transfers for atomic intents (issue #901). */
+  poolTransferExecutor?: PoolTransferExecutor;
   /** Optional: enables /indexer pause/resume controls (issue #1013). */
   eventIndexer?: EventIndexerService;
   /** Optional: enables /workers/health diagnostics (issue #1010). */
   workerHealthRegistry?: WorkerHealthRegistry;
+  /** Optional: enables Horizon pagination cursor health diagnostics (issue #888). */
+  horizonCursorHealth?: HorizonCursorHealthGuard;
+  /** Optional: enables /fraud-reports deduplicated views & aggregates (issue #890). */
+  fraudReportService?: InvoiceFraudReportService;
+  /** Optional: enables /revenue-anomalies operator diagnostics (issue #899). */
+  revenueAnomalyService?: CreatorRevenueAnomalyService;
 }
 
 interface ExtensionReviewBody {
@@ -127,6 +153,7 @@ function lazyRouter(create: () => Router): Router {
 export function createAdminRouter({
   dataSource,
   allowedCidrs,
+  ipAllowlistService,
   invoiceService: _invoiceService,
   investorInsightsService,
   authService,
@@ -147,15 +174,26 @@ export function createAdminRouter({
   maintenanceMode,
   logger: appLogger = logger,
   poolRebalanceExecutor,
+  poolTransferExecutor,
   eventIndexer,
   workerHealthRegistry,
+  horizonCursorHealth,
+  fraudReportService,
+  revenueAnomalyService,
 }: AdminRouterDependencies): Router {
   const router = Router();
 
   // ---- Gate 1: IP whitelist (issue #478) ----
   // With no CIDRs configured the gate is open, so an unconfigured deployment
   // behaves like a normal router instead of rejecting every admin call.
-  if (allowedCidrs.length > 0) {
+  if (ipAllowlistService) {
+    router.use(
+      dynamicIpWhitelistMiddleware(
+        async () => (await ipAllowlistService.getCurrent()).cidrs,
+        "/ip-allowlist/rollback"
+      )
+    );
+  } else if (allowedCidrs.length > 0) {
     router.use(ipWhitelistMiddleware(allowedCidrs));
   }
 
@@ -192,7 +230,18 @@ export function createAdminRouter({
   }
 
   if (workerHealthRegistry) {
-    router.use("/workers/health", createWorkerHealthRouter(workerHealthRegistry));
+    router.use(
+      "/workers/health",
+      createWorkerHealthRouter(workerHealthRegistry, horizonCursorHealth)
+    );
+  }
+
+  if (fraudReportService) {
+    router.use("/fraud-reports", createAdminFraudReportsRouter(fraudReportService));
+  }
+
+  if (revenueAnomalyService) {
+    router.use("/revenue-anomalies", createAdminRevenueAnomaliesRouter(revenueAnomalyService));
   }
 
   router.post("/approve-kyc", (req, res) => {
@@ -206,6 +255,58 @@ export function createAdminRouter({
   router.post("/revoke-kyc", (req, res) => {
     revokeKYC(req, res, dataSource);
   });
+
+  if (ipAllowlistService) {
+    router.get("/ip-allowlist", async (_req, res, next) => {
+      try {
+        res.status(200).json({ success: true, data: await ipAllowlistService.getCurrent() });
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.get("/ip-allowlist/revisions", async (_req, res, next) => {
+      try {
+        res.status(200).json({ success: true, data: await ipAllowlistService.listRevisions() });
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.post("/ip-allowlist/preview", (req, res, next) => {
+      try {
+        const sourceIps = req.body?.sourceIps ?? [req.ip || req.socket.remoteAddress].filter(Boolean);
+        const result = ipAllowlistService.preview(req.body?.cidrs, sourceIps);
+        res.status(200).json({ success: true, data: result });
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.put("/ip-allowlist", async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const actorId = req.user?.id ?? "admin-key";
+        const revision = await ipAllowlistService.update(actorId, req.body?.cidrs);
+        res.status(200).json({ success: true, data: revision });
+      } catch (error) {
+        next(error);
+      }
+    });
+
+    router.post("/ip-allowlist/rollback", async (req: AuthenticatedRequest, res, next) => {
+      try {
+        const actorId = req.user?.id ?? "admin-key";
+        const revisionId = req.body?.revisionId;
+        if (revisionId !== undefined && typeof revisionId !== "string") {
+          throw new AppError(400, "'revisionId' must be a string.", "INVALID_IP_ALLOWLIST_REVISION");
+        }
+        const revision = await ipAllowlistService.rollback(actorId, revisionId);
+        res.status(200).json({ success: true, data: revision });
+      } catch (error) {
+        next(error);
+      }
+    });
+  }
 
   if (investorInsightsService) {
     router.get("/onboarding-bonus/pool-balance", async (_req, res, next) => {
@@ -302,6 +403,18 @@ export function createAdminRouter({
     router.use("/users", createAdminUsersRouter(adminUserService, authService));
   }
 
+  // ---- Governance: appeals (#891), payout addresses (#894), cycle freeze (#898) ----
+  router.use(
+    "/governance",
+    createAdminGovernanceRouter({
+      dataSource,
+      authService,
+      freezeService: new DividendCycleFreezeService(dataSource),
+      appealService: new IssuerSuspensionAppealService(dataSource, _notificationService),
+      payoutAddressService: new PayoutAddressService(dataSource, getPayoutAddressPolicy()),
+    })
+  );
+
   // ---- Integration ACL projected from ACLUpdated events ----
   if (aclService) {
     const acl = createAclController(aclService);
@@ -396,13 +509,22 @@ export function createAdminRouter({
   );
 
   // ---- Pool rebalance dry-run and snapshot-bound execution (issue #900) ----
+  // Intent/compensation visibility added in issue #901.
   router.use(
     "/pools",
-    lazyRouter(() =>
-      createAdminPoolRebalancesRouter(
-        createPoolRebalancePlanService(dataSource, { executor: poolRebalanceExecutor })
-      )
-    )
+    lazyRouter(() => {
+      const intentService = poolTransferExecutor
+        ? createPoolRebalanceIntentService({
+            dataSource,
+            executor: poolTransferExecutor,
+            logger: appLogger,
+          })
+        : undefined;
+      return createAdminPoolRebalancesRouter(
+        createPoolRebalancePlanService(dataSource, { executor: poolRebalanceExecutor }),
+        intentService
+      );
+    })
   );
 
   if (adminSettlementService) {

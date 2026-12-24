@@ -46,36 +46,53 @@ const SETTLEMENT_LATENCY_BUCKETS_SECONDS = [
   1, 5, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 21600, 86400,
 ];
 
+const DB_TRANSACTION_BUCKETS_SECONDS = [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30];
+
 export type SettlementStage = "pending" | "in_progress";
 export type SettlementOutcome = "completed" | "failed";
 
 const SETTLEMENT_STAGES: SettlementStage[] = ["pending", "in_progress"];
 const SETTLEMENT_OUTCOMES: SettlementOutcome[] = ["completed", "failed"];
 
+interface SecretRotationMetric {
+  secretName: string;
+  sourceClass: string;
+  secretClass: string;
+  ageDays: number | null;
+  state: "current" | "stale" | "unknown";
+}
+
 class SecondsHistogram {
-  private readonly bucketCounts = SETTLEMENT_LATENCY_BUCKETS_SECONDS.map(() => 0);
+  private readonly bucketCounts: number[];
   private count = 0;
   private sum = 0;
+
+  constructor(private readonly buckets: number[] = SETTLEMENT_LATENCY_BUCKETS_SECONDS) {
+    this.bucketCounts = buckets.map(() => 0);
+  }
 
   observe(seconds: number): void {
     if (!Number.isFinite(seconds) || seconds < 0) return;
     this.count += 1;
     this.sum += seconds;
-    const index = SETTLEMENT_LATENCY_BUCKETS_SECONDS.findIndex((bound) => seconds <= bound);
+    const index = this.buckets.findIndex((bound) => seconds <= bound);
     if (index >= 0) this.bucketCounts[index] += 1;
   }
 
-  render(name: string, help: string): string[] {
-    const lines = [`# HELP ${name} ${help}`, `# TYPE ${name} histogram`];
+  render(name: string, help: string, extraLabels = ""): string[] {
+    const labelSuffix = extraLabels ? `{${extraLabels}}` : "";
+    const lines = extraLabels ? [] : [`# HELP ${name} ${help}`, `# TYPE ${name} histogram`];
     let cumulative = 0;
-    SETTLEMENT_LATENCY_BUCKETS_SECONDS.forEach((bound, index) => {
+    this.buckets.forEach((bound, index) => {
       cumulative += this.bucketCounts[index];
-      lines.push(`${name}_bucket{le="${bound}"} ${cumulative}`);
+      const combinedLabels = extraLabels ? `${extraLabels},le="${bound}"` : `le="${bound}"`;
+      lines.push(`${name}_bucket{${combinedLabels}} ${cumulative}`);
     });
+    const infLabels = extraLabels ? `${extraLabels},le="+Inf"` : 'le="+Inf"';
     lines.push(
-      `${name}_bucket{le="+Inf"} ${this.count}`,
-      `${name}_sum ${this.sum}`,
-      `${name}_count ${this.count}`
+      `${name}_bucket{${infLabels}} ${this.count}`,
+      `${name}_sum${labelSuffix} ${this.sum}`,
+      `${name}_count${labelSuffix} ${this.count}`
     );
     return lines;
   }
@@ -89,6 +106,7 @@ const JOB_QUEUE_STATES: JobQueueState[] = ["pending", "processing", "dead"];
 
 export class MetricsRegistry {
   private depthSnapshotLagSeconds = 0;
+  private secretRotationStatuses: SecretRotationMetric[] = [];
   private readonly jobQueueDepth = new Map<string, number>();
   private readonly jobQueueOldestPendingAgeSeconds = new Map<JobQueueFamily, number>();
 
@@ -108,6 +126,10 @@ export class MetricsRegistry {
   setDepthSnapshotLagSeconds(seconds: number): void {
     this.depthSnapshotLagSeconds = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
   }
+
+  setSecretRotationStatuses(statuses: SecretRotationMetric[]): void {
+    this.secretRotationStatuses = statuses.map((status) => ({ ...status }));
+  }
   private readonly requestCounters = new Map<string, CounterMetric>();
   private readonly requestDurationHistograms = new Map<string, HistogramMetric>();
   private readonly customCounters = new Map<string, number>();
@@ -116,6 +138,29 @@ export class MetricsRegistry {
   private settlementRetryCount = 0;
   private settlementOldestPendingAgeSeconds = 0;
   private readonly settlementQueueLatency = new SecondsHistogram();
+  private readonly dbTransactionDurationByOperation = new Map<string, SecondsHistogram>();
+  private readonly dbTransactionQueueWaitByOperation = new Map<string, SecondsHistogram>();
+
+  /**
+   * `operation` must come from a small fixed set of names chosen by the
+   * caller (never an invoice/investment/investor id) to keep this metric's
+   * cardinality bounded.
+   */
+  observeDbTransactionDuration(operation: string, seconds: number): void {
+    const histogram =
+      this.dbTransactionDurationByOperation.get(operation) ??
+      new SecondsHistogram(DB_TRANSACTION_BUCKETS_SECONDS);
+    histogram.observe(seconds);
+    this.dbTransactionDurationByOperation.set(operation, histogram);
+  }
+
+  observeDbTransactionQueueWait(operation: string, seconds: number): void {
+    const histogram =
+      this.dbTransactionQueueWaitByOperation.get(operation) ??
+      new SecondsHistogram(DB_TRANSACTION_BUCKETS_SECONDS);
+    histogram.observe(seconds);
+    this.dbTransactionQueueWaitByOperation.set(operation, histogram);
+  }
 
   adjustSettlementStageCount(stage: SettlementStage, delta: number): void {
     const next = Math.max(0, (this.settlementStageCounts.get(stage) ?? 0) + delta);
@@ -238,7 +283,9 @@ export class MetricsRegistry {
     }
 
     lines.push(...this.renderSettlementMetrics());
+    lines.push(...this.renderDbTransactionMetrics());
     lines.push(...this.renderJobQueueMetrics());
+    lines.push(...this.renderSecretRotationMetrics());
 
     lines.push(
       "# HELP stellarsettle_process_uptime_seconds Process uptime in seconds.",
@@ -265,7 +312,7 @@ export class MetricsRegistry {
         `stellarsettle_db_pool_max_connections ${this.poolSample.max}`,
         "# HELP stellarsettle_db_pool_acquire_failures_total Total connection-acquisition failures reported by the pool.",
         "# TYPE stellarsettle_db_pool_acquire_failures_total counter",
-        `stellarsettle_db_pool_acquire_failures_total ${this.poolSample.acquireFailures}`,
+        `stellarsettle_db_pool_acquire_failures_total ${this.poolSample.acquireFailures}`
       );
     }
 
@@ -324,6 +371,38 @@ export class MetricsRegistry {
     return lines;
   }
 
+  private renderDbTransactionMetrics(): string[] {
+    const lines = [
+      "# HELP stellarsettle_db_transaction_duration_seconds Time spent inside an instrumented database transaction's callback.",
+      "# TYPE stellarsettle_db_transaction_duration_seconds histogram",
+    ];
+    for (const [operation, histogram] of this.dbTransactionDurationByOperation.entries()) {
+      lines.push(
+        ...histogram.render(
+          "stellarsettle_db_transaction_duration_seconds",
+          "",
+          `operation="${escapeLabelValue(operation)}"`
+        )
+      );
+    }
+
+    lines.push(
+      "# HELP stellarsettle_db_transaction_queue_wait_seconds Time between requesting an instrumented transaction and its callback starting; a proxy for pool/lock contention.",
+      "# TYPE stellarsettle_db_transaction_queue_wait_seconds histogram"
+    );
+    for (const [operation, histogram] of this.dbTransactionQueueWaitByOperation.entries()) {
+      lines.push(
+        ...histogram.render(
+          "stellarsettle_db_transaction_queue_wait_seconds",
+          "",
+          `operation="${escapeLabelValue(operation)}"`
+        )
+      );
+    }
+
+    return lines;
+  }
+
   private renderJobQueueMetrics(): string[] {
     const lines = [
       "# HELP stellarsettle_job_queue_depth Persisted jobs currently in each state, by job family.",
@@ -351,6 +430,25 @@ export class MetricsRegistry {
       );
     }
 
+    return lines;
+  }
+
+  private renderSecretRotationMetrics(): string[] {
+    const lines = [
+      "# HELP stellarsettle_secret_rotation_age_days Age in days of configured secrets; 0 when unknown.",
+      "# TYPE stellarsettle_secret_rotation_age_days gauge",
+      "# HELP stellarsettle_secret_rotation_status Configured secret rotation state (one active state label per secret).",
+      "# TYPE stellarsettle_secret_rotation_status gauge",
+    ];
+    for (const status of this.secretRotationStatuses) {
+      const labels = `secret_name="${escapeLabelValue(status.secretName)}",source_class="${escapeLabelValue(
+        status.sourceClass
+      )}",secret_class="${escapeLabelValue(status.secretClass)}"`;
+      lines.push(
+        `stellarsettle_secret_rotation_age_days{${labels}} ${status.ageDays ?? 0}`,
+        `stellarsettle_secret_rotation_status{${labels},state="${status.state}"} 1`
+      );
+    }
     return lines;
   }
 }

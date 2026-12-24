@@ -20,9 +20,7 @@ function normalizeIp(rawIp: string | undefined): string | null {
 }
 
 export function ipWhitelistMiddleware(allowedCidrs: string[]) {
-  const normalizedCidrs = allowedCidrs
-    .map((cidr) => cidr.trim())
-    .filter((cidr) => cidr.length > 0);
+  const normalizedCidrs = allowedCidrs.map((cidr) => cidr.trim()).filter((cidr) => cidr.length > 0);
 
   return (req: Request, res: Response, next: NextFunction): void => {
     if (normalizedCidrs.length === 0) {
@@ -55,5 +53,21 @@ export function ipWhitelistMiddleware(allowedCidrs: string[]) {
     }
 
     next();
+  };
+}
+
+export function dynamicIpWhitelistMiddleware(
+  getAllowedCidrs: () => Promise<string[]>,
+  bypassPath?: string
+) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (bypassPath && req.path === bypassPath) {
+      next();
+      return;
+    }
+
+    void getAllowedCidrs()
+      .then((allowedCidrs) => ipWhitelistMiddleware(allowedCidrs)(req, res, next))
+      .catch(next);
   };
 }
