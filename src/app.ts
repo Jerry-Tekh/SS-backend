@@ -131,6 +131,7 @@ import type { ReferralTierService } from "./services/referral-tier.service";
 import type { YieldBoostService } from "./services/yield-boost.service";
 import type { SecondaryAuctionService } from "./services/secondary-auction.service";
 import type { InvestorAccreditationService } from "./services/investor-accreditation.service";
+import { AdminIpAllowlistService } from "./services/admin-ip-allowlist.service";
 
 import dataSource, { getPoolSnapshot } from "./config/database";
 import { getStellarNetworksConfig } from "./config/stellar-networks";
@@ -935,6 +936,7 @@ export function createApp({
         horizonCursorHealth,
         fraudReportService,
         revenueAnomalyService,
+        ipAllowlistService,
         logger: appLogger,
       })
     );

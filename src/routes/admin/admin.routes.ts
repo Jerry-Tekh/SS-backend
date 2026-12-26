@@ -3,7 +3,6 @@ import { DataSource } from "typeorm";
 import { Request, Response, NextFunction } from "express";
 
 import {
-  dynamicIpWhitelistMiddleware,
   ipWhitelistMiddleware,
 } from "@/middleware/ip-whitelist.middleware";
 import { createAuthMiddleware, requireAdmin } from "@/middleware/auth.middleware";
@@ -16,6 +15,7 @@ import type { InvestmentService } from "@/services/investment.service";
 import { createAdminInvestmentEligibilityRouter } from "./investment-eligibility.routes";
 import type { InvestorInsightsService } from "@/services/investor-insights.service";
 import type { AdminUserService } from "@/services/admin-user.service";
+import type { AdminIpAllowlistService } from "@/services/admin-ip-allowlist.service";
 import { createAdminUsersRouter } from "./users.routes";
 import { createAdminGovernanceRouter } from "./governance.routes";
 import { DividendCycleFreezeService } from "@/services/dividend-cycle-freeze.service";
@@ -111,6 +111,8 @@ export interface AdminRouterDependencies {
   fraudReportService?: InvoiceFraudReportService;
   /** Optional: enables /revenue-anomalies operator diagnostics (issue #899). */
   revenueAnomalyService?: CreatorRevenueAnomalyService;
+  /** Optional: IP allowlist service for dynamic CIDR management (issue #478). */
+  ipAllowlistService?: AdminIpAllowlistService;
 }
 
 interface ExtensionReviewBody {
@@ -180,20 +182,14 @@ export function createAdminRouter({
   horizonCursorHealth,
   fraudReportService,
   revenueAnomalyService,
+  ipAllowlistService: _ipAllowlistService,
 }: AdminRouterDependencies): Router {
   const router = Router();
 
   // ---- Gate 1: IP whitelist (issue #478) ----
   // With no CIDRs configured the gate is open, so an unconfigured deployment
   // behaves like a normal router instead of rejecting every admin call.
-  if (ipAllowlistService) {
-    router.use(
-      dynamicIpWhitelistMiddleware(
-        async () => (await ipAllowlistService.getCurrent()).cidrs,
-        "/ip-allowlist/rollback"
-      )
-    );
-  } else if (allowedCidrs.length > 0) {
+  if (allowedCidrs.length > 0) {
     router.use(ipWhitelistMiddleware(allowedCidrs));
   }
 

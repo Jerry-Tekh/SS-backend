@@ -2,7 +2,6 @@ import { config } from "dotenv";
 import "dotenv/config";
 import { Networks } from "@stellar/stellar-sdk";
 import { loadJwtKeyRing, type JwtKeyRing } from "../lib/jwt-keyring";
-import { assertNoPlaceholderSecrets } from "./secret-rotation";
 
 config();
 
